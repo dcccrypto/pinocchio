@@ -1656,6 +1656,71 @@ mod tests {
     }
 
     #[test]
+    fn get_extension_handles_multisig_padded_uninitialized_tail() {
+        let extension_types = [
+            ExtensionType::TokenGroupMember,
+            ExtensionType::GroupMemberPointer,
+            ExtensionType::PermanentDelegate,
+            ExtensionType::DefaultAccountState,
+            ExtensionType::NonTransferable,
+        ];
+        let expected_len = try_calculate_account_len::<Mint>(&extension_types).unwrap();
+        assert_eq!(expected_len, Multisig::LEN + size_of::<ExtensionType>());
+
+        let mut tlv_data = Vec::new();
+        push_tlv_entry(&mut tlv_data, ExtensionType::TokenGroupMember, &[0u8; 72]);
+        push_tlv_entry(&mut tlv_data, ExtensionType::GroupMemberPointer, &[0u8; 64]);
+        push_tlv_entry(&mut tlv_data, ExtensionType::PermanentDelegate, &[0u8; 32]);
+        push_tlv_entry(
+            &mut tlv_data,
+            ExtensionType::DefaultAccountState,
+            &[AccountState::Initialized as u8],
+        );
+        push_tlv_entry(&mut tlv_data, ExtensionType::NonTransferable, &[]);
+        tlv_data.extend_from_slice(&[0u8; 2]);
+
+        let mut data = build_mint_data(&tlv_data);
+        assert_eq!(data.len(), expected_len);
+
+        let mint = StateWithExtensions::<Mint>::from_bytes(&data).unwrap();
+        assert!(is_extension_not_found_error(
+            &mint.get_extension::<PausableExtension>().unwrap_err()
+        ));
+        assert!(is_extension_not_found_error(
+            &mint
+                .get_variable_len_extension::<TokenMetadataExtension>()
+                .unwrap_err()
+        ));
+
+        let mint_mut = StateWithExtensionsMut::<Mint>::from_bytes_mut(&mut data).unwrap();
+        assert!(is_extension_not_found_error(
+            &mint_mut
+                .get_extension_mut::<PausableExtension>()
+                .unwrap_err()
+        ));
+    }
+
+    #[test]
+    fn get_extension_rejects_partial_nonzero_header() {
+        for partial in [
+            &[ExtensionType::DefaultAccountState as u8, 0u8][..],
+            &[ExtensionType::DefaultAccountState as u8, 0u8, 0u8][..],
+        ] {
+            let mut data = build_mint_data(partial);
+            let mint = StateWithExtensions::<Mint>::from_bytes(&data).unwrap();
+            assert_eq!(
+                mint.get_extension::<DefaultAccountStateExtension>(),
+                Err(ProgramError::InvalidAccountData)
+            );
+            let mint_mut = StateWithExtensionsMut::<Mint>::from_bytes_mut(&mut data).unwrap();
+            assert_eq!(
+                mint_mut.get_extension_mut::<DefaultAccountStateExtension>(),
+                Err(ProgramError::InvalidAccountData)
+            );
+        }
+    }
+
+    #[test]
     fn pausable_extension_read_roundtrip() {
         let mut value = [0u8; 33];
         value[..32].copy_from_slice(&[77u8; 32]);
